@@ -1,7 +1,20 @@
 /**
  * Описание: Минимальный конвейер Pick and Place 3.7.0 для словаря Dict/.
- * Версия: 3.7.3
+ * Версия: 3.8.0
  * Автор: Новожилов Артем
+ * Изменения 3.8.0:
+ * - Новая функция buildPredExitWarningCheckState + loadWarningDictXlsxFile:
+ *   после всех алгоритмов сопоставления лист DataPredExit сверяется с
+ *   вкладкой "Warning" словаря Dict.xlsx (по COMMENT+FOOTPRINT) - совпавшие
+ *   компоненты выводятся в UI для информации (designator-ы и Notes), импорт
+ *   не прерывается. Если вкладки Warning нет в используемом Dict.xlsx -
+ *   предупреждений просто не будет.
+ * - Исправление: getSetVariationValidationState теперь пропускает строки с
+ *   DESIGNATOR, начинающимся на "REF" - такие реперные точки по макросу
+ *   CopyRowsWithREFtoDataSet9 всегда принудительно получают SET="1" и
+ *   VARIATION="Fitted" на листе DataSet независимо от значений на Лист1,
+ *   поэтому проверка исходных (часто пустых) SET/VARIATION для реперов
+ *   была ложным срабатыванием.
  * Изменения 3.7.3: добавлена мягкая (не блокирующая) проверка значений
  * столбцов SETxx и VARIATION в исходной импортированной таблице
  * (getSetVariationValidationState) - аналог макросной проверки, которую
@@ -825,6 +838,16 @@ function getSetVariationValidationState(rawTable, setColumnName) {
 
     const designatorValue = designatorColumnIndex >= 0 ? row[designatorColumnIndex] : row[0];
     if (String(designatorValue || '').trim() === '') {
+      return;
+    }
+
+    // Реперы (DESIGNATOR начинается на "REF") на Лист1 по стандарту имеют
+    // пустые SET/VARIATION - ниже по цепочке (getCopyRowsWithRefState,
+    // аналог макроса CopyRowsWithREFtoDataSet9) они безусловно получают
+    // SET="1" и VARIATION="Fitted" на листе DataSet, независимо от этой
+    // проверки. Поэтому сами реперы из проверки исключаются - иначе она
+    // всегда ложно срабатывает на штатно пустых ячейках реперов.
+    if (isPnpRefDesignator(designatorValue)) {
       return;
     }
 
@@ -2079,6 +2102,100 @@ function buildDataPredExitTableState(dataOtherState) {
     worksheetRows: nextWorksheetRows,
     sourceRowsCount: rows.length,
     visibleRowsCount: nextRows.length
+  };
+}
+
+// Мягкая (не блокирующая) проверка листа DataPredExit против вкладки "Warning"
+// словаря Dict.xlsx (столбцы COMMENT, FOOTPRINT, TOL, Notes). Компонент
+// считается "требующим внимания", если его пара COMMENT+FOOTPRINT (без учёта
+// регистра) совпадает со строкой словаря Warning. Функция ничего не меняет и
+// не прерывает выполнение - только собирает список найденных совпадений
+// (комментарий/футпринт словаря, все designator-ы и текст Notes) для показа
+// предупреждающего окна пользователю.
+function buildPredExitWarningCheckState(dataPredExitState, warningDictState) {
+  const rawHeaders = Array.isArray(dataPredExitState && dataPredExitState.rawHeaders) ? dataPredExitState.rawHeaders : [];
+  const rows = Array.isArray(dataPredExitState && dataPredExitState.rows) ? dataPredExitState.rows : [];
+  const dictRawHeaders = Array.isArray(warningDictState && warningDictState.rawHeaders) ? warningDictState.rawHeaders : [];
+  const dictRows = Array.isArray(warningDictState && warningDictState.rows) ? warningDictState.rows : [];
+  const designatorIndex = findPnpRawHeaderIndex(rawHeaders, 'DESIGNATOR');
+  const commentIndex = findPnpRawHeaderIndex(rawHeaders, 'COMMENT');
+  const footprintIndex = findPnpRawHeaderIndex(rawHeaders, 'FOOTPRINT');
+  const dictCommentIndex = findPnpRawHeaderIndex(dictRawHeaders, 'COMMENT');
+  const dictFootprintIndex = findPnpRawHeaderIndex(dictRawHeaders, 'FOOTPRINT');
+  const dictNotesIndex = findPnpRawHeaderIndex(dictRawHeaders, 'Notes');
+
+  if (designatorIndex < 0 || commentIndex < 0 || footprintIndex < 0) {
+    return { hasIssues: false, matches: [] };
+  }
+
+  if (dictCommentIndex < 0 || dictFootprintIndex < 0) {
+    return { hasIssues: false, matches: [] };
+  }
+
+  // Карта "COMMENT|FOOTPRINT" -> запись словаря Warning. Строки словаря без
+  // заполненных COMMENT/FOOTPRINT в сопоставлении не участвуют.
+  const dictByKey = new Map();
+  dictRows.forEach((dictRow) => {
+    if (!Array.isArray(dictRow)) {
+      return;
+    }
+
+    const dictComment = normalizeText(clonePnpCellValue(dictRow[dictCommentIndex])).toUpperCase();
+    const dictFootprint = normalizeText(clonePnpCellValue(dictRow[dictFootprintIndex])).toUpperCase();
+
+    if (!dictComment || !dictFootprint) {
+      return;
+    }
+
+    const key = `${dictComment}|${dictFootprint}`;
+    if (!dictByKey.has(key)) {
+      dictByKey.set(key, {
+        comment: normalizeText(clonePnpCellValue(dictRow[dictCommentIndex])),
+        footprint: normalizeText(clonePnpCellValue(dictRow[dictFootprintIndex])),
+        notes: dictNotesIndex >= 0 ? normalizeText(clonePnpCellValue(dictRow[dictNotesIndex])) : ''
+      });
+    }
+  });
+
+  const matchesByKey = new Map();
+  const matchOrder = [];
+
+  rows.forEach((row) => {
+    if (!Array.isArray(row)) {
+      return;
+    }
+
+    const comment = normalizeText(clonePnpCellValue(row[commentIndex])).toUpperCase();
+    const footprint = normalizeText(clonePnpCellValue(row[footprintIndex])).toUpperCase();
+    const key = `${comment}|${footprint}`;
+    const dictEntry = dictByKey.get(key);
+
+    if (!dictEntry) {
+      return;
+    }
+
+    const designator = normalizeText(clonePnpCellValue(row[designatorIndex]));
+
+    if (!matchesByKey.has(key)) {
+      matchesByKey.set(key, {
+        comment: dictEntry.comment,
+        footprint: dictEntry.footprint,
+        notes: dictEntry.notes,
+        designators: []
+      });
+      matchOrder.push(key);
+    }
+
+    if (designator) {
+      matchesByKey.get(key).designators.push(designator);
+    }
+  });
+
+  const matches = matchOrder.map((key) => matchesByKey.get(key));
+
+  return {
+    hasIssues: matches.length > 0,
+    matches
   };
 }
 
@@ -4253,6 +4370,10 @@ async function loadOtherDictXlsxFile(filePath) {
   return loadDictSheetXlsxFile(filePath, 'Other', 'Лист Other из Dict.xlsx');
 }
 
+async function loadWarningDictXlsxFile(filePath) {
+  return loadDictSheetXlsxFile(filePath, 'Warning', 'Лист Warning из Dict.xlsx');
+}
+
 async function loadDictFile(filePath) {
   const loaded = await loadModuleExport(filePath);
 
@@ -4564,6 +4685,7 @@ module.exports = {
   loadResistDictXlsxFile,
   loadCapacitorDictXlsxFile,
   loadOtherDictXlsxFile,
+  loadWarningDictXlsxFile,
   buildResistorMatchState,
   buildResistorRotationState,
   buildCapacitorMatchState,
@@ -4571,6 +4693,7 @@ module.exports = {
   buildOtherMatchState,
   buildOtherRotationState,
   buildDataPredExitTableState,
+  buildPredExitWarningCheckState,
   buildDataExitTableState,
   DEFAULT_IMPORT_START_DIR,
   decodeSourceBuffer,

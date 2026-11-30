@@ -1,7 +1,7 @@
 {
    "name": "asm_project_generator",
-   "version": "3.7.3",
-   "versionDate": "2026-09-25",
+   "version": "3.8.0",
+   "versionDate": "2026-11-30",
    "description": "ASM Project Generator Electron wrapper",
    "main": "main.js",
    "scripts": {

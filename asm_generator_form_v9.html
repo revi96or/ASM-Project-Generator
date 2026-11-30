@@ -1364,7 +1364,7 @@
             <div>
               <div class="field-label">Название платы</div>
               <input id="boardNameInput" class="field-input" placeholder="NSFT080100.006_B_20220603_FG" />
-              <div class="helper">Используется в именах файлов .PR1 / .ISD / .pxf / .txt</div>
+              <div class="helper">Пример: NSFT080100.006_B_20220603_FG</div>
             </div>
 
             <div>
@@ -4941,6 +4941,24 @@ async function importPnpCsvFile(options = {}){
       await showAppDialog(
         "Pick and Place",
         "Внимание! Некоторые значения столбца VARIATION имеют нестандартные значения. Проверьте вручную."
+      );
+    }
+
+    // Проверка листа DataPredExit против вкладки "Warning" словаря Dict.xlsx:
+    // информирует о компонентах, требующих внимания, ничего не прерывает.
+    const warningCheckState = refreshResult.importInfo ? refreshResult.importInfo.warningCheckState : null;
+    if (warningCheckState && warningCheckState.hasIssues && Array.isArray(warningCheckState.matches) && warningCheckState.matches.length) {
+      const warningBlocks = warningCheckState.matches.map((match) => {
+        const commentFootprint = [match.comment, match.footprint].filter(Boolean).join(' / ');
+        const designatorsLine = Array.isArray(match.designators) && match.designators.length
+          ? match.designators.join(', ')
+          : "—";
+        const notesLine = match.notes ? match.notes : "—";
+        return `${commentFootprint}\nDesignator: ${designatorsLine}\n${notesLine}`;
+      });
+      await showAppDialog(
+        "Pick and Place",
+        `Найден компонент на который нужно обратить внимание!\n\n${warningBlocks.join('\n\n')}`
       );
     }
 

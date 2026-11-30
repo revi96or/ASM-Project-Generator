@@ -1,9 +1,15 @@
 ﻿/**
  * Описание: Главный файл Electron для запуска окна ASM Project Generator.
- * Версия: 3.7.3
+ * Версия: 3.8.0
  * Автор: Новожилов Артем
- * Изменения 3.7.3: добавлена мягкая проверка значений столбцов SETxx и
- * VARIATION при импорте CSV (см. pnp_pipeline_v300.js).
+ * Изменения 3.8.0:
+ * - Живой поиск по имени файла в окне "История файлов" (SQL LIKE по file_name).
+ * - Проверка листа DataPredExit против новой вкладки "Warning" словаря Dict.xlsx
+ *   (COMMENT+FOOTPRINT) после всех алгоритмов сопоставления - информационное
+ *   предупреждающее окно со списком designator-ов и Notes, импорт не прерывает.
+ * - Исправлена ложная проверка SETxx/VARIATION: реперы (DESIGNATOR начинается
+ *   на REF) по стандарту имеют пустые SET/VARIATION на Лист1 и всегда
+ *   корректируются ниже по цепочке - теперь они исключены из проверки.
  */
 
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
@@ -442,6 +448,17 @@ function buildGeneratedFilesHistoryWindowHtml(payload) {
   .history-table td:nth-child(5){ word-break:break-word; }
   .open-btn{ min-width:88px; padding:7px 12px; }
   .empty{ padding:18px; color:var(--muted); }
+  .history-search-input{
+    min-width:220px;
+    padding:8px 12px;
+    border:1px solid var(--border);
+    border-radius:12px;
+    background:var(--surface);
+    color:var(--text);
+    font-size:13px;
+    font-weight:600;
+  }
+  .history-search-input::placeholder{ color:var(--muted); font-weight:400; }
 </style>
 </head>
 <body class="${initialTheme}">
@@ -452,6 +469,7 @@ function buildGeneratedFilesHistoryWindowHtml(payload) {
         <div class="history-meta" id="historyMeta">Загрузка...</div>
       </div>
       <div class="history-toolbar">
+        <input type="text" id="historySearchInput" class="history-search-input" placeholder="Поиск по имени файла..." autocomplete="off" />
         <button type="button" class="btn" id="sortDateBtn">По дате</button>
         <button type="button" class="btn" id="sortNameBtn">По имени</button>
         <button type="button" class="btn" id="directionBtn">Порядок</button>
@@ -517,6 +535,7 @@ function buildGeneratedFilesHistoryWindowHtml(payload) {
       'ASM': true,
       'АОИ': true
     },
+    searchText: '',
     totalCount: 0,
     items: []
   };
@@ -549,7 +568,8 @@ function buildGeneratedFilesHistoryWindowHtml(payload) {
     document.getElementById('sectionAoiBtn').className = state.sections['АОИ'] ? 'btn filter active' : 'btn filter';
     document.getElementById('historyMeta').textContent = 'Записей: ' + state.totalCount;
     const activeSections = getSelectedSections();
-    document.getElementById('historyNote').textContent = 'Сортировка: ' + (state.sortBy === 'fileName' ? 'имя файла' : 'дата') + ', ' + (state.sortDirection === 'asc' ? 'по возрастанию' : 'по убыванию') + ' · Разделы: ' + (activeSections.length ? activeSections.join(', ') : 'нет');
+    const searchNote = state.searchText ? ' · Поиск: "' + state.searchText + '"' : '';
+    document.getElementById('historyNote').textContent = 'Сортировка: ' + (state.sortBy === 'fileName' ? 'имя файла' : 'дата') + ', ' + (state.sortDirection === 'asc' ? 'по возрастанию' : 'по убыванию') + ' · Разделы: ' + (activeSections.length ? activeSections.join(', ') : 'нет') + searchNote;
   }
 
   function applyTheme() {
@@ -611,7 +631,8 @@ function buildGeneratedFilesHistoryWindowHtml(payload) {
       sortBy: state.sortBy,
       sortDirection: state.sortDirection,
       limit: state.limit,
-      sections: getSelectedSections()
+      sections: getSelectedSections(),
+      searchText: state.searchText
     });
     state.totalCount = Number(response && response.totalCount ? response.totalCount : 0);
     state.items = Array.isArray(response && response.items) ? response.items : [];
@@ -693,6 +714,19 @@ function buildGeneratedFilesHistoryWindowHtml(payload) {
   document.getElementById('sectionAoiBtn').addEventListener('click', () => {
     state.sections['АОИ'] = !state.sections['АОИ'];
     loadHistory();
+  });
+  // Живой поиск по имени файла с небольшой задержкой (debounce), чтобы не
+  // слать запрос в SQLite на каждое нажатие клавиши.
+  let searchDebounceTimer = null;
+  document.getElementById('historySearchInput').addEventListener('input', (event) => {
+    state.searchText = String(event.target.value || '').trim();
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+    }
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      loadHistory();
+    }, 250);
   });
   document.getElementById('refreshBtn').addEventListener('click', loadHistory);
   document.getElementById('saveBtn').addEventListener('click', saveHistory);
@@ -2135,15 +2169,33 @@ function safeRecordGeneratedFilesHistory(files, metadata = {}) {
   }
 }
 
+// Экранирует спецсимволы LIKE (% и _), чтобы поиск по названию файла
+// воспринимал их как обычные символы, а не как шаблонные маски SQLite.
+function escapeSqlLikeValue(value) {
+  return String(value || '').replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
 function queryGeneratedFilesHistory(payload = {}) {
   const db = getGeneratedFilesHistoryDb();
   const sortBy = normalizeHistorySortBy(payload.sortBy);
   const sortDirection = normalizeHistorySortDirection(payload.sortDirection);
   const limit = payload && payload.all ? null : Math.max(1, Math.min(1000, Number(payload.limit) || 200));
   const selectedSections = normalizeHistorySections(payload.sections);
-  const sectionWhere = selectedSections.length
-    ? `WHERE section IN (${selectedSections.map(() => '?').join(', ')})`
-    : '';
+  const searchText = String(payload && payload.searchText ? payload.searchText : '').trim();
+  const whereClauses = [];
+  const whereParams = [];
+
+  if (selectedSections.length) {
+    whereClauses.push(`section IN (${selectedSections.map(() => '?').join(', ')})`);
+    whereParams.push(...selectedSections);
+  }
+
+  if (searchText) {
+    whereClauses.push(`fileName LIKE ? ESCAPE '\\'`);
+    whereParams.push(`%${escapeSqlLikeValue(searchText)}%`);
+  }
+
+  const sectionWhere = whereClauses.length ? `WHERE ${whereClauses.join(' AND ')}` : '';
   const orderClause = sortBy === 'fileName'
     ? `fileName COLLATE NOCASE ${sortDirection}, createdAt DESC, id DESC`
     : `createdAt ${sortDirection}, fileName COLLATE NOCASE ASC, id DESC`;
@@ -2167,23 +2219,26 @@ function queryGeneratedFilesHistory(payload = {}) {
   `;
   const totalCountRow = db.prepare(`
     WITH normalized AS (
-      SELECT CASE WHEN section = 'Проект ASM' THEN 'ASM' ELSE section END AS section
+      SELECT
+        CASE WHEN section = 'Проект ASM' THEN 'ASM' ELSE section END AS section,
+        file_name AS fileName
       FROM generated_files_history
     )
     SELECT COUNT(*) AS totalCount
     FROM normalized
     ${sectionWhere}
-  `).get(...selectedSections);
+  `).get(...whereParams);
   const rows = limit
-    ? db.prepare(normalizedQuery).all(...selectedSections, limit)
-    : db.prepare(normalizedQuery).all(...selectedSections);
+    ? db.prepare(normalizedQuery).all(...whereParams, limit)
+    : db.prepare(normalizedQuery).all(...whereParams);
 
   return {
     totalCount: Number(totalCountRow && totalCountRow.totalCount ? totalCountRow.totalCount : 0),
     items: rows,
     sortBy,
     sortDirection,
-    limit
+    limit,
+    searchText
   };
 }
 
@@ -2369,7 +2424,7 @@ function buildPnpState(dict, overrides = {}) {
 
   return {
     description: 'Состояние Pick and Place',
-    version: '3.7.3',
+    version: '3.8.0',
     author: 'Новожилов Артем',
     savedAt: new Date().toISOString(),
     mode: String(overrides.mode || 'dict'),
@@ -2857,6 +2912,24 @@ async function fillPnpSetColumn(payload) {
     );
 
     nextState.importInfo.dataPredExitTable = pnpPipeline.buildDataPredExitTableState(nextState.importInfo.dataOtherTable);
+
+    // Проверка листа DataPredExit против вкладки "Warning" словаря Dict.xlsx -
+    // выполняется после всех алгоритмов сопоставления (Resist/Capacitor/Other),
+    // ничего не меняет и не прерывает выполнение. Если вкладки Warning нет в
+    // используемом словаре (старые Dict.xlsx без неё) - просто считаем, что
+    // предупреждений нет, не ломая остальной импорт.
+    try {
+      const warningDict = await pnpPipeline.loadWarningDictXlsxFile(dictXlsxPath);
+      assertOperationNotCancelled();
+      nextState.importInfo.warningCheckState = pnpPipeline.buildPredExitWarningCheckState(
+        nextState.importInfo.dataPredExitTable,
+        warningDict
+      );
+    } catch (warningCheckError) {
+      assertOperationNotCancelled();
+      nextState.importInfo.warningCheckState = { hasIssues: false, matches: [] };
+    }
+
     nextState.importInfo.dataExitTable = pnpPipeline.buildDataExitTableState(nextState.importInfo.dataPredExitTable, nextState.importInfo);
     nextState.importInfo.sheetNames = ['Info', 'ImportedCSVTable', 'DataSet', 'DataSet2', 'DataResist', 'DataCapacitor', 'DataOther', 'DataPredExit', 'DataExit'];
     nextState.importInfo.activeSheet = 'DataExit';
