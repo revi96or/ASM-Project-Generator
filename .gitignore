@@ -5,6 +5,12 @@ dist/
 *.zip
 *.rar
 
+# Пароль-защита: обфусцированная версия собирается перед сборкой инсталлятора
+# (см. scripts/build-license-dist.js), а license.dat - это личный файл
+# пользователя (пароль), ему не место в репозитории.
+licenseGate.obfuscated.js
+license.dat
+
 # Dependencies
 node_modules/
 

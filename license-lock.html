@@ -1,0 +1,119 @@
+<!--
+  Описание: Окно ввода пароля доступа к программе (показывается при каждом запуске).
+  Версия: 3.8.1
+  Автор: Новожилов Артем
+-->
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<title>SMT PRO GEN — доступ</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #0A0E18;
+    color: #E5E7EB;
+    font-family: 'Segoe UI', Tahoma, sans-serif;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .box {
+    width: 300px;
+    text-align: center;
+  }
+  h1 {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 0 0 18px;
+    color: #9CA3AF;
+    letter-spacing: 0.5px;
+  }
+  input[type="password"] {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid #374151;
+    background: #111827;
+    color: #F9FAFB;
+    font-size: 14px;
+    outline: none;
+  }
+  input[type="password"]:focus {
+    border-color: #6366F1;
+  }
+  button {
+    margin-top: 14px;
+    width: 100%;
+    padding: 10px;
+    border: none;
+    border-radius: 6px;
+    background: #4F46E5;
+    color: #fff;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  button:hover {
+    background: #4338CA;
+  }
+  button:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+  .error {
+    margin-top: 12px;
+    min-height: 18px;
+    font-size: 13px;
+    color: #F87171;
+  }
+</style>
+</head>
+<body>
+  <div class="box">
+    <h1>SMT PRO GEN&nbsp;&mdash; введите пароль доступа</h1>
+    <input id="passwordInput" type="password" autofocus autocomplete="off" />
+    <button id="submitButton" type="button">Войти</button>
+    <div class="error" id="errorText"></div>
+  </div>
+  <script>
+    const passwordInput = document.getElementById('passwordInput');
+    const submitButton = document.getElementById('submitButton');
+    const errorText = document.getElementById('errorText');
+
+    // Сообщения для пользователя по причине отказа (сама программа не уточняет,
+    // чем именно поврежден/просрочен файл лицензии - только подсказывает пароль ли дело).
+    const REASON_MESSAGES = {
+      'wrong-password': 'Неверный пароль.',
+      expired: 'Срок действия доступа истёк.',
+      invalid: 'Доступ ограничен. Обратитесь к администратору программы.'
+    };
+
+    async function trySubmit() {
+      const password = passwordInput.value;
+      submitButton.disabled = true;
+      errorText.textContent = '';
+      try {
+        const result = await window.licenseApi.verifyPassword(password);
+        if (!result || !result.ok) {
+          errorText.textContent = REASON_MESSAGES[result && result.reason] || 'Доступ запрещён.';
+          passwordInput.value = '';
+          passwordInput.focus();
+        }
+      } finally {
+        submitButton.disabled = false;
+      }
+    }
+
+    submitButton.addEventListener('click', trySubmit);
+    passwordInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        trySubmit();
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,13 +1,14 @@
 {
    "name": "asm_project_generator",
-   "version": "3.8.0",
+   "version": "3.8.1",
    "versionDate": "2026-11-30",
    "description": "ASM Project Generator Electron wrapper",
    "main": "main.js",
    "scripts": {
       "start": "electron .",
       "build:ui-assets": "tailwindcss -i assets/styles/tailwind-input.css -o assets/styles/tailwind.css --minify",
-      "dist:installer": "electron-builder --win nsis --x64",
+      "build:license": "node scripts/build-license-dist.js",
+      "dist:installer": "node scripts/build-license-dist.js && electron-builder --win nsis --x64",
       "test": "echo \"Error: no test specified\" && exit 1"
    },
    "keywords": [],
@@ -38,7 +39,9 @@
          "!Dict/**",
          "!.git/**",
          "!*.log",
-         "!*.txt"
+         "!*.txt",
+         "!license-tools/**",
+         "!licenseGate.js"
       ],
       "extraResources": [
          {
@@ -81,6 +84,7 @@
       "@fontsource/jetbrains-mono": "^5.1.1",
       "electron": "^43.2.0",
       "electron-builder": "^26.15.3",
+      "javascript-obfuscator": "^5.11.0",
       "lucide": "^0.468.0",
       "tailwindcss": "^3.4.17"
    }

@@ -1,6 +1,6 @@
 ﻿/**
  * Описание: Главный файл Electron для запуска окна ASM Project Generator.
- * Версия: 3.8.0
+ * Версия: 3.8.1
  * Автор: Новожилов Артем
  * Изменения 3.8.0:
  * - Живой поиск по имени файла в окне "История файлов" (SQL LIKE по file_name).
@@ -10,6 +10,11 @@
  * - Исправлена ложная проверка SETxx/VARIATION: реперы (DESIGNATOR начинается
  *   на REF) по стандарту имеют пустые SET/VARIATION на Лист1 и всегда
  *   корректируются ниже по цепочке - теперь они исключены из проверки.
+ * Изменения 3.8.1:
+ * - Добавлена парольная защита запуска (см. licenseGate.js, license-tools/).
+ *   Пароль спрашивается при каждом старте программы; файл license.dat хранит
+ *   только хэш пароля и подписанный срок действия, сама программа не умеет
+ *   создавать/сбрасывать пароль - это делает отдельный скрипт-генератор.
  */
 
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
@@ -20,6 +25,9 @@ const { DatabaseSync } = require('node:sqlite');
 const path = require('path');
 const packageJson = require('./package.json');
 const pnpPipeline = require('./pnp_pipeline_v300');
+// В собранной программе подключаем обфусцированную копию проверки лицензии
+// (см. scripts/build-license-dist.js), в режиме разработки - обычный файл.
+const licenseGate = require(app.isPackaged ? './licenseGate.obfuscated.js' : './licenseGate.js');
 
 const REQUIRED_TEMPLATE_FILES = ['template.PR1', 'template.ISD', 'template.pxf', 'pr1_known_map.json'];
 const TEMPLATE_ASSETS_DIR = 'templates';
@@ -40,6 +48,7 @@ const DEFAULT_PATHS = {
   placer: 'd:\\SaveTXT\\'
 };
 const USER_SETTINGS_FILE = 'asm-user-settings.json';
+const LICENSE_FILE_NAME = 'license.dat';
 const USER_SNAPSHOT_DIR = 'snapshots';
 const GENERATED_FILES_HISTORY_DB_FILE = 'generated-files-history.sqlite';
 const HISTORY_SECTION_KEYS = ['P&P', 'ASM', 'АОИ'];
@@ -124,6 +133,9 @@ const DEFAULT_USER_SETTINGS = {
 let mainWindow = null;
 let pnpStatsWindow = null;
 let generatedFilesHistoryWindow = null;
+// Пока true, закрытие всех окон (включая окно ввода пароля) не завершает
+// приложение - см. комментарий у app.on('window-all-closed', ...) ниже.
+let suppressWindowAllClosedQuit = true;
 let userSettings = {
   ...DEFAULT_USER_SETTINGS,
   paths: { ...DEFAULT_PATHS },
@@ -2424,7 +2436,7 @@ function buildPnpState(dict, overrides = {}) {
 
   return {
     description: 'Состояние Pick and Place',
-    version: '3.8.0',
+    version: '3.8.1',
     author: 'Новожилов Артем',
     savedAt: new Date().toISOString(),
     mode: String(overrides.mode || 'dict'),
@@ -3482,8 +3494,117 @@ if (ipcMain && typeof ipcMain.handle === 'function') {
   });
 }
 
+// --- Парольная защита запуска (license.dat) --------------------------------
+// Подробности логики - в licenseGate.js. Здесь только интеграция с Electron:
+// окно ввода пароля и диалог отказа. Программа НИКОГДА не предлагает создать
+// или сбросить пароль сама - это намеренное решение (см. license-tools/README.md).
+
+function getLicenseFilePath() {
+  return path.join(app.getPath('userData'), LICENSE_FILE_NAME);
+}
+
+async function loadLicenseRecord() {
+  try {
+    const raw = await fs.readFile(getLicenseFilePath(), 'utf8');
+    return JSON.parse(raw);
+  } catch (error) {
+    return null;
+  }
+}
+
+function showLicenseBlockedDialog(message) {
+  dialog.showMessageBoxSync({
+    type: 'error',
+    title: 'SMT PRO GEN',
+    message: 'Доступ к программе ограничен.',
+    detail: message,
+    buttons: ['Закрыть']
+  });
+}
+
+function createLicenseLockWindow() {
+  return new BrowserWindow({
+    width: 420,
+    height: 300,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    autoHideMenuBar: true,
+    title: 'SMT PRO GEN',
+    icon: path.join(__dirname, 'assets', 'asm-icon.ico'),
+    backgroundColor: '#0A0E18',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'license-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+}
+
+// Показывает окно ввода пароля и ждет либо успешного ввода, либо закрытия
+// окна пользователем (тогда программа не запускается).
+function promptForPassword(record) {
+  return new Promise((resolve) => {
+    const lockWindow = createLicenseLockWindow();
+    let unlocked = false;
+
+    const handlePasswordAttempt = async (_event, password) => {
+      const result = licenseGate.verifyPassword(record, password);
+      if (result.ok) {
+        unlocked = true;
+        ipcMain.removeHandler('license:verify-password');
+        lockWindow.close();
+        resolve(true);
+      }
+      return result;
+    };
+
+    ipcMain.handle('license:verify-password', handlePasswordAttempt);
+
+    lockWindow.on('closed', () => {
+      if (!unlocked) {
+        try {
+          ipcMain.removeHandler('license:verify-password');
+        } catch (_error) {
+          // Обработчик уже снят - ничего не делаем.
+        }
+        resolve(false);
+      }
+    });
+
+    lockWindow.loadFile(path.join(__dirname, 'license-lock.html'));
+    lockWindow.once('ready-to-show', () => {
+      lockWindow.show();
+    });
+  });
+}
+
+// Главная точка входа проверки доступа. Возвращает true, если можно
+// продолжать запуск программы, иначе false (программа должна завершиться).
+async function runLicenseGate() {
+  const record = await loadLicenseRecord();
+
+  if (!record || !licenseGate.isRecordSignatureValid(record)) {
+    showLicenseBlockedDialog('Обратитесь к администратору программы.');
+    return false;
+  }
+
+  if (licenseGate.isExpired(record)) {
+    showLicenseBlockedDialog('Срок действия доступа истёк. Обратитесь к администратору программы.');
+    return false;
+  }
+
+  return promptForPassword(record);
+}
+
 // Создаем главное окно и загружаем в него текущую HTML-страницу формы.
 function createWindow() {
+  // Главное окно реально создается - дальше закрытие всех окон должно
+  // завершать приложение как обычно.
+  suppressWindowAllClosedQuit = false;
+
   const windowRef = new BrowserWindow({
     width: 1600,
     height: 980,
@@ -3538,7 +3659,13 @@ if (app && typeof app.whenReady === 'function') {
     void appendErrorsLog('process:unhandledRejection', error);
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    const licenseGranted = await runLicenseGate();
+    if (!licenseGranted) {
+      app.quit();
+      return;
+    }
+
     configureAutoUpdater();
     loadUserSettings().finally(() => {
       createWindow();
@@ -3564,6 +3691,12 @@ if (app && typeof app.whenReady === 'function') {
   });
 
   app.on('window-all-closed', () => {
+    // Пока идет проверка пароля (нет ни одного "настоящего" окна), закрытие
+    // окна ввода пароля не должно завершать приложение раньше времени -
+    // см. suppressWindowAllClosedQuit и createWindow().
+    if (suppressWindowAllClosedQuit) {
+      return;
+    }
     if (process.platform !== 'darwin') {
       app.quit();
     }
