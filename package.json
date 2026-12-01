@@ -8,6 +8,7 @@
       "start": "electron .",
       "build:ui-assets": "tailwindcss -i assets/styles/tailwind-input.css -o assets/styles/tailwind.css --minify",
       "build:license": "node scripts/build-license-dist.js",
+      "build:license-exe": "node scripts/build-license-exe.js",
       "dist:installer": "node scripts/build-license-dist.js && electron-builder --win nsis --x64",
       "test": "echo \"Error: no test specified\" && exit 1"
    },
@@ -84,8 +85,10 @@
       "@fontsource/jetbrains-mono": "^5.1.1",
       "electron": "^43.2.0",
       "electron-builder": "^26.15.3",
+      "esbuild": "^0.28.2",
       "javascript-obfuscator": "^5.11.0",
       "lucide": "^0.468.0",
+      "postject": "^1.0.0-alpha.6",
       "tailwindcss": "^3.4.17"
    }
 }

@@ -11,6 +11,16 @@ dist/
 licenseGate.obfuscated.js
 license.dat
 
+# Исключение из общего правила "*.exe" выше: автономный generate-license.exe
+# (см. scripts/build-license-exe.js) ДОЛЖЕН храниться в git - это аварийный
+# инструмент восстановления пароля, который должен быть доступен даже на
+# компьютере без Node.js (см. license-tools/README.md).
+!license-tools/generate-license.exe
+# Промежуточные файлы сборки generate-license.exe - в git не нужны.
+license-tools/generate-license.bundle.cjs
+license-tools/generate-license.blob
+license-tools/sea-config.json
+
 # Dependencies
 node_modules/
 
