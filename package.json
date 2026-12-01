@@ -10,6 +10,7 @@
       "build:license": "node scripts/build-license-dist.js",
       "build:license-exe": "node scripts/build-license-exe.js",
       "dist:installer": "node scripts/build-license-dist.js && electron-builder --win nsis --x64",
+      "dist:installer:nopass": "node scripts/build-installer-nopass.js",
       "test": "echo \"Error: no test specified\" && exit 1"
    },
    "keywords": [],

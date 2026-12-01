@@ -29,6 +29,20 @@ const pnpPipeline = require('./pnp_pipeline_v300');
 // (см. scripts/build-license-dist.js), в режиме разработки - обычный файл.
 const licenseGate = require(app.isPackaged ? './licenseGate.obfuscated.js' : './licenseGate.js');
 
+// Включена ли парольная защита запуска в этой сборке. Управляется файлом
+// license-gate-config.json (по умолчанию enabled:true). Нужен для того,
+// чтобы по запросу собрать разовый инсталлятор без пароля, не заводя для
+// этого отдельную ветку - см. npm run dist:installer:nopass и
+// scripts/build-installer-nopass.js. Если файл конфигурации вдруг не
+// читается, защита считается включенной (безопасный дефолт).
+let licenseGateEnabled = true;
+try {
+  const licenseGateConfig = require('./license-gate-config.json');
+  licenseGateEnabled = !licenseGateConfig || licenseGateConfig.enabled !== false;
+} catch (_error) {
+  licenseGateEnabled = true;
+}
+
 const REQUIRED_TEMPLATE_FILES = ['template.PR1', 'template.ISD', 'template.pxf', 'pr1_known_map.json'];
 const TEMPLATE_ASSETS_DIR = 'templates';
 const SNAPSHOT_SUFFIX = '_project_snapshot.json';
@@ -3660,7 +3674,7 @@ if (app && typeof app.whenReady === 'function') {
   });
 
   app.whenReady().then(async () => {
-    const licenseGranted = await runLicenseGate();
+    const licenseGranted = licenseGateEnabled ? await runLicenseGate() : true;
     if (!licenseGranted) {
       app.quit();
       return;
